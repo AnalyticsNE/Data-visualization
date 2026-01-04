@@ -1,0 +1,494 @@
+---
+title: "Project"
+author: "Oliver Lövgren"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+\newpage
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+fig.width=10, fig.height= 6)
+```
+```{r}
+#loading the neccesary packages for this project
+library(tidyverse)
+library(pxweb) #For the SCB API
+library(sf) #for mapping
+library(viridis) #for coloring
+library(scales) #for %/, formatting
+library(knitr) #tables
+library(janitor) #for cleaning column names
+
+#For consistency i choose to have a certain theme for plots
+theme_set(theme_minimal() +
+   theme(legend.position = "bottom",
+      plot.title = element_text(face = "bold", size = 14),
+      strip.text = element_text(face = "bold", size=12)))
+```
+
+# Introduction
+
+In this report there is an in depth analysis of demographic trends and economic standards in Sweden. This covers the period from 2010-2024 for demographics and 2011-2023 in economics perspective. The primary goal is to visualize the distribution of marital status by sex, analyze the economic trends across the regions and employment statuses, and also assess the regional economic impact of the COVID-19 pandemic.
+
+The data used in this report is taken from "Statistiska centralbyrån" (SCB).
+
+### Population data: 
+This includes population statistics/region and it is broken down by marital status and sex for the years from 2010 to 2024
+
+### Economic data:
+This includes mean income in SEK thousands by region, employment status, foreign/Swedish background, and also age groups for the years from 2011 to 2023.
+
+### Spatial data:
+This is the digital boundary files (shapefiles) for the Swedish counties used for geospatial visualization
+
+
+```{r message=FALSE, warning=FALSE, include=FALSE}
+#population data 
+pop_url = "https://api.scb.se/OV0104/v1/doris/en/ssd/START/BE/BE0101/BE0101Y/FolkmDesoCivilKon"
+
+#Creating a table that contains population by region, marital status and sex
+query_pop <- list(
+  Region = c("*"), #Using all counties
+  Civilstand = c("*"), #using all marital statuses
+  Kon = c("1","2"), #excluding total and using only men and woman
+  ContentsCode = c("000007Y3"), #count of population
+  Tid = ("*") #selecting all years (2010-2024)
+)
+  
+#now we need to fetch the data
+data_pop_px <- pxweb_get(url = pop_url, query = query_pop)
+pop_df_raw <- as.data.frame(data_pop_px, column.name.type = "text",
+                          variable.value.type = "text")
+
+#Defining county lookup
+lookup_county <- tibble(
+  code = c("01", "03", "04", "05", "06", "07", "08", "09", "10", "12", "13", 
+           "14", "17", "18", "19", "20", "21", "22", "23", "24", "25"), 
+  county_name = c("Stockholm", "Uppsala", "Södermanland", "Östergötland", 
+                   "Jönköping", "Kronoberg", "Kalmar", "Gotland", "Blekinge",
+                   "Skåne", "Halland", "Västra Götaland", "Värmland", "Örebro",
+                   "Västmanland", "Dalarna", "Gävleborg", "Västernorrland",
+                   "Jämtland", "Västerbotten", "Norrbotten")
+)
+
+#Now we need to clean the data
+pop_df <- pop_df_raw %>%
+  janitor::clean_names() %>%
+  rename(
+    region_code = region,
+    marital_status = 'marital_status',
+    sex = sex,
+    year = year,
+    population_str = 'number'
+  ) %>%
+   #filter to keep only counties
+  filter(grepl("^\\d{2} ", region_code)) %>%
+  #filter out "total" to prevent double counting
+  filter(tolower(marital_status) != "total") %>%
+  #Removing spaces from and convert it to numeric
+  mutate(population = as.numeric(str_remove_all(population_str, " "))) %>%
+  #Extracting the first 2 digits from DeS0 code
+  mutate(extracted_code_county = substr(region_code, 1, 2)) %>%
+  #joining the lookup table to get county_name column
+  left_join(lookup_county, by = c("extracted_code_county" = "code")) %>%
+  #Summing all DeS0 populations into the correct counties
+  group_by(county_name, marital_status, sex, year) %>%
+  summarise(population = sum(population, na.rm = TRUE), .groups = 'drop') %>%
+  mutate(year = as.numeric(as.character(year))) %>%
+  filter(!is.na(county_name)) %>%
+  rename(region = county_name)
+
+#Verifying that it works correctly
+#head(pop_df) 
+
+#--------Economic data--------
+
+#Fetching economic standard
+query_econ <- list(
+  Region = c("*"),
+  Sysselsattning = c("*"),
+  UtlBakgrund = c("*"), #using all backgrounds
+  Alder = c("*"), #using specific age groups
+  InkomstTyp = c("*"), #using all income types (including/excluding cap gains)
+  ContentsCode = c("000006SB"), 
+  Tid = as.character(2011:2023)
+)
+  
+raw_data_econ <- pxweb_get(
+    url = "https://api.scb.se/OV0104/v1/doris/en/ssd/START/HE/HE0110/HE0110F/TabVXDispI69",
+    query = query_econ
+  )
+  
+raw_econ_df <- as.data.frame(raw_data_econ, column.name.type = "text",
+                               variable.value.type = "text")
+  
+#Renaming columns
+#Cleaning and filtering the data
+#filter especially for "excluding capital gains" to ensure consistency
+econ_df <- raw_econ_df %>%
+ rename(
+    Region = 1,
+    Age = 2,
+    Employment = 3,
+    Background = 4,
+    IncomeType = 5,
+    Year = 6,
+    MeanIncome = last_col()
+  ) %>%
+  mutate(Year = as.numeric(as.character(Year)),
+         MeanIncome = as.numeric(MeanIncome),
+         #removing "county" so that i can match the lookup table
+         RegionName = str_remove(Region, " county")
+   ) %>%
+  filter(!grepl("Sweden", Region)) %>%
+  filter(grepl("excluding", IncomeType, ignore.case = TRUE)) %>%
+  #Join to get the correct "01" codes
+  left_join(lookup_county, by = c("RegionName" = "county_name")) %>%
+    rename(RegionCode = code)
+  
+#Verify that it works correctly
+#head(econ_df)
+
+# ---------SPATIAL DATA (shapefiles)----------
+#Now we need to look for the shapefile folder that i put in my directory
+path_shape <- list.files("shapefiles", pattern = "\\.shp$", full.names = TRUE,
+                         recursive = TRUE)
+path_shape <- path_shape[grepl("Lan", path_shape, ignore.case = TRUE)][1]
+
+if (is.na(path_shape)) {
+  stop("shapefiles not found") }
+
+#Reading the map
+map_swe <- st_read(path_shape, quiet = TRUE)
+  
+#Renaming ID column to "RegionCode"
+colnames(map_swe)[1] <- "RegionCode"
+
+#ensuring RegionCode in map is in character type to match the data
+map_swe$RegionCode <- as.character(map_swe$RegionCode)
+
+#Preparing econ data
+econ_df$RegionCode <- as.character(econ_df$RegionCode)
+
+#preparing population data
+agg_pop <- pop_df %>%
+  group_by(region, year) %>%
+  summarise(total_population = sum(population), .groups = "drop")
+
+#joining population into economic data
+#summing up all groups (sex/marital status) to get 1 total per region/year
+combined_econ <- econ_df %>%
+  left_join(agg_pop, by = c("RegionName" = "region", "Year" = "year"))
+
+#Joining the data (Task 3 requirements)
+map_joined <- left_join(map_swe, combined_econ, by = "RegionCode")
+
+#Verifying that the join was successful
+print(head(map_joined %>% select(RegionCode, Region, Year, MeanIncome, total_population), 5))
+  
+
+#Now that my data is clean and joined i can start generate the actual results
+```
+
+\newpage
+
+
+# Results
+
+### ---------Task 1 Population (Demographic analysis)----------
+
+The first examination is the distribution of marital status by sex for year 2024 and how these demographics have shifted regionally over time
+
+```{r}
+#Task 1.1 Percentage distribution 
+#Preparing the data
+pop_dist <- pop_df %>%
+  filter(year == 2024) %>%
+  filter(marital_status != "total") %>%
+  group_by(sex, marital_status) %>%
+  summarise(Total = sum(population), .groups = "drop") %>%
+  group_by(sex) %>%
+  mutate(Percentage = Total / sum(Total))
+
+#Task Creating the plot
+ggplot(pop_dist, aes(x = sex, y = Percentage, fill = marital_status)) +
+  geom_col(position = "Fill", width = 0.7) +
+  geom_text(aes(label = scales::percent(Percentage, accuracy = 0.5)),
+            position = position_fill(vjust = 0.5),
+            color = "white", size = 4, fontface = "bold") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_viridis_d(name = "Marital status") +
+  labs(
+    title = "Marital status by sex (2024) Distribution",
+    x = "Sex",
+    y = "Percentage"
+  )
+```
+
+The chart above (Figure 1) reveals that there is clear gender differences in marital status. In 2024 there is a large proportion of men that is single (57.5%) compared to women (51%). On the other hand, the percentage of widows is significantly higher for women (6%) than men (2%), which likely reflects the differences in life expectancy. When looking at the proportion of married individuals, it is identical for both sexes (32%). Divorce rate for men is (8.5%) while divorce rate for women is (11.5%), which may just explain that men likely tend to remarry or enter new relationships faster after a divorce.
+
+(Observation: The bar chart may round up to nearest integer)
+
+### Total population trend
+
+```{r}
+#Preparing the data: grouping by year to get the grand total
+trend_pop <- pop_df %>%
+  distinct() %>%
+  filter(marital_status != "total") %>% #Ensuring we dont double count
+  filter(region != "total") %>%
+  group_by(year) %>%
+  summarise(pop_total = sum(population), .groups = "drop")
+
+#Creating the plot
+ggplot(trend_pop, aes(x = year, y = pop_total)) +
+  geom_line(color = "midnightblue", size = 1.2) + #Showing trend
+  geom_point(color = "red", size = 3) + #points to highlight specific years
+  scale_y_continuous(labels = scales::comma) + #Formating numbers
+  labs(
+    title = "Total population change (2010-2024)",
+    subtitle = "Aggregated count across all regions and statuses",
+    x = "Year",
+    y = "Total population"
+  ) +
+  theme_minimal()
+```
+
+The graph above (Figure 2) shows a steady demographic expansion in Sweden. The total population increased from ~9.4 million in 2010 to over 10.5 million in 2024 which represents an continuous upward trend. While the trend is continuously positive, the rate of growth shows slight variations. There was steeper growth in the mid 2010s that was likely caused by higher migration. On the other hand, the year 2020 and after shows a small flattening of the curve, which indicates a small deceleration in the growth rate. 
+
+
+### Plotting the heatmap
+
+```{r}
+#preparing the heatmap data
+heatmap_data_pop <- pop_df %>%
+  filter(year %in% c(2011, 2023)) %>%
+  filter(marital_status != "total") %>%
+  group_by(region, year, marital_status) %>%
+  summarise(pop = sum(population), .groups = "drop") %>%
+  group_by(region, year) %>%
+  mutate(share = pop / sum(pop)) %>%
+  ungroup() %>%
+  select(-pop) %>%
+  pivot_wider(names_from = year, values_from = share, names_prefix = "y") %>%
+  mutate(change_pct = (y2023-y2011) * 100)
+          
+#Creating the plot for heatmap
+ggplot(heatmap_data_pop, aes(x = marital_status, y = region, 
+                             fill = change_pct)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0,
+                     name = "Change\n(%points)" ) +
+  labs(
+    title = "Marital status change in composition (2011-2023)",
+    subtitle = "Red = increase, Purple = decrease",
+    x= "Marital status",
+    y = "Region"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The heatmap (Figure 3) shows the structural shift in households across Sweden. For the whole of Sweden, there is a trend where the proportion of married individuals has decreased (indicated by purple) across almost all regions. On the other hand, the proportion of single individuals has increased (indicated by red). The most significant increase in the single population was observed in Värmland and Jämtland.
+
+\newpage
+
+### ---------Task 2 Economic standard analysis---------
+
+This analysis investigates income trends, regional disparities, and the factors that is driving economic inequality.
+
+```{r}
+#Task 2.1 Economic standard over time
+#national average aggregate
+trend_income <- econ_df %>%
+  group_by(Year) %>%
+  summarise(income_avg = mean(MeanIncome, na.rm = TRUE))
+
+#Creating the plot for trend_income
+ggplot(trend_income, aes(x = Year, y = income_avg)) +
+  geom_line(color = "midnightblue", size = 1.2) +
+  geom_point(color = "midnightblue", size = 3) +
+  scale_x_continuous(breaks = 2011:2023) +
+  labs(
+    title = "Economic standard trend 2011-2023",
+    y = " (kSEK) Mean income",
+    x = "Year"
+  ) + 
+  theme_minimal()
+```
+
+When looking at the trend (Figure 4) it is seen that the mean income in Sweden rose steadily from ~250 kSEK in 2011 to a peak of over 300 kSEK IN 2021. Still, a noticeable dip happened in 2022 and 2023, which reflects the economic downturn that was likely caused by inflation and the global instability.
+
+
+
+```{r}
+#Task 2.2 Highest and lowest regions
+#Calculating the average across all years
+income_region <- econ_df %>%
+  group_by(RegionName) %>%
+  summarise(income_avg = mean(MeanIncome, na.rm = TRUE)) %>%
+  arrange(desc(income_avg))
+
+#Now filtering the top 5 and bottom 5 regions
+top_bottom <- bind_rows(
+  head(income_region, 5) %>% mutate(Group = "Highest"),
+  tail(income_region, 5) %>% mutate(Group = "Lowest")
+)
+
+#Creating the plot
+ggplot(top_bottom, aes(x = reorder(RegionName, income_avg), y = income_avg,
+                       fill = Group)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c("Highest" = "green", "Lowest" = "red")) +
+  labs(
+    title = "Regions with highest and lowest standards (economic)",
+    y = "Average mean income (kSEK)",
+    x = "Region"
+  ) +
+  theme_minimal()
+```
+
+When looking at disparities (Figure 5) there is a substantial geographic wealth gap. The wealthy municipalities in the region of Stockholm (Danderyd, Lidingö, Täby) and in Skåne (Vellinge, Lomma), have significantly higher average incomes compared to rural municipalities like Högsby, Munkfors, and Filipstad.
+
+### Status driver employment and foreign vs Swedish background
+
+```{r}
+#Creating the plot for status driver employment
+ggplot(econ_df, aes(x = Employment, y = MeanIncome, fill = Employment)) +
+  geom_boxplot() +
+  scale_fill_viridis_d() +
+  labs(
+    title = "Income distribution",
+    subtitle = "Big separation=employment is a strong driver",
+    y = "Mean income (kSEK)",
+    x = "Employment status"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8), 
+        legend.position = "none")
+```
+
+The employment status is the strongest indicator of economic standard (Figure 6). The "Gainfully employed" group has a significantly higher median income compared to the unemployed, students and those on sick leave.
+
+
+```{r}
+#Task 2.4 Foreign vs Swedish difference in background
+#aggregating by year and background
+trend_background <- econ_df %>%
+  group_by(Year, Background) %>%
+  summarise(income_avg = mean(MeanIncome, na.rm = TRUE), .groups = "drop")
+
+#Now creating the plot to see the differences
+ggplot(trend_background, aes(x = Year, y = income_avg, color = Background)) +
+  geom_line(size = 1.2) +
+  scale_color_viridis_d() +
+  labs(
+    title = "Economic standard/background 2011-2023",
+    y = "Mean income (kSEK)",
+    x = "Year"
+  ) +
+  theme_minimal()
+```
+
+When looking at the background (Figure 7), there is a persistent income gap. Individuals born in Sweden (especially those with two Swedish-born parents) consistently earn more than those with foreign backgrounds. The income growth until 2021 were seen between all groups, but the gap in absolute terms remains visible.
+
+\newpage
+
+### Join in datasets (Spatial analysis of COVID-19 impact)
+
+In this section there is an visualization of the economic standards before 2018, during 2020 and after 2022. This to assess regional resilience (Figure 8)
+
+```{r}
+#Task 3.1 filter economic data for relevant year and group
+data_task3 <- econ_df %>%
+  filter(Year %in% c(2018, 2020, 2022)) %>%
+  #using "all persons" to include everyone
+  filter(Background == "all persons") %>%
+  #Now selecting a representative working group to clearly see
+  #the economic impact
+  filter(Employment == "gainfully employed",
+         Age == "30-49 years") #Or preferred age group
+
+#Summarise population so it is one number per region/year
+agg_pop <- pop_df %>%
+  group_by(region, year) %>%
+  summarise(total_pop = sum(population), .groups = "drop")
+
+#joining it to the specific task 3 data
+data_task3 <- data_task3 %>%
+  left_join(agg_pop, by = c("RegionName" = "region", "Year" = "year"))
+
+#Now joining the map
+task3_map <- left_join(map_swe, data_task3, by = "RegionCode")
+
+#Now lets create the map
+ggplot(task3_map) +
+  geom_sf(aes(fill = MeanIncome), color = "white", size = 0.1) +
+  scale_fill_viridis_c(option = "magma", name = "Income (kSEK)") +
+  facet_wrap(~Year) +
+  labs(
+    title = "Covid-19 impact on economic standard",
+    subtitle = "Mean income in 2018, 2020, 2022"
+  ) +
+  theme_void() +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(hjust = 0.5, face = "bold", size=14),
+    strip.text = element_text(size = 12, face = "bold")
+  )
+```
+
+### Impact and recovery analysis
+
+```{r}
+#Calculating differences to answer questions
+analysis_impact <- data_task3 %>%
+  select(RegionName, Year, MeanIncome) %>%
+  group_by(RegionName, Year) %>%
+  #If there is duplicate rows => this averages them so 
+  #we get 1 number per region/year
+  summarise(MeanIncome = mean(MeanIncome, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = Year, values_from = MeanIncome, 
+              names_prefix = "Y") %>%
+  mutate(
+    #Showing how much it grew/dropped during covid (2018 vs 2020)
+    impact_covid = Y2020 - Y2018,
+    #Showing how much it recovered 2020 vs 2022
+    recovery = Y2022 - Y2020
+  )
+
+#Question 1: most affected regions
+print("Regions most affected ( Lowest change 2018-2020):")
+kable(analysis_impact %>% arrange(impact_covid) %>% head(5)) 
+
+#Question 2: regions recovered the most
+print("Regions with the strongest recovery (Highest growth 2020-2022):")
+kable(analysis_impact %>% arrange(desc(recovery)) %>% head(5))
+```
+
+### Regions most affected (2018-2020):
+In the start of the pandemic there was a significant economic contraction happening in specific rural areas. Pajala was the hardest hit, they experienced a significant drop in mean income (-83.2 kSEK) between 2018 and 2020. The other municipalities Grästorp (-37.1 kSEK), Leksand (-19.9 kSEK), Trosa (-12.4 kSEK) and Storuman (-14.5 kSEK) also saw negative growth. This gives an indication that industries are vital to these local economies. Potentially cross-border trade, tourism and manufacturing were hardly impacted by restrictions and lockdowns. (Table 1)
+
+### Regions with the highest recovery (2020-2022):
+On the other hand there was a recovery phase dominated by wealthy municipalities. Danderyd had the highest growth which added +131 kSEK to the mean income between 2020-2022. Vaxholm (+108 kSEK), lidingö (+45.3 kSEK) and Bräcke (+40.3 kSEK) also had great recovery. This is an indication of a "K-shaped" recovery where wealthier areas with likely a high proportion of professionals that was able to work remote. Therefore in the wealthier municipalities the growth bounced back faster than the less wealthy areas that suffered from the initial loss. (Table 2)
+
+Interestingly Storuman is seen in both lists. It was one of the most negatively affected regions with (-14.5 kSEK) but also among the top regions in recovery (+36.4 kSEK). This may give an indication that it is a highly volatile local economy that is sensitive to external shocks but is capable of significant and rapid rebounds.
+
+\newpage
+
+# Conclusion
+In this project, there is an analysis of demographic and economic trends in Sweden over the past decade. These results demonstrate the robust demographic expansion, with the population saw an increase steadily by over 1 million people from 2010 to 2024.
+
+The data confirms a shift in Swedish households. From 2011 to 2023 the proportion of married individuals decreased across most of the regions, while the single population increased.
+
+The general economic standard rose steadily all the way until 2021, but the recent years have seen stagnation or even decline. The economic inequality remains geographically significant, this means that the highest incomes are concentrated in Stockholm municipalities, while the lowest incomes is found in rural areas like Högsby, Munkfors.
+
+In the analysis it is also seen that there is an identification that employment status is the primary driver of income differences. Moreover, a persistent gap exists based on background, with those born in Sweden constantly earn more than those with foreign background.
+
+The spatial analysis highlights that the  COVID-19 pandemic intensified these regional inequalities. Rural areas like Pajala suffered extreme income losses but on the other hand, Wealthy places like Danderyd not only showed resilience, it also accelerated their economic growth in the recovery phase. 
+
+
+
