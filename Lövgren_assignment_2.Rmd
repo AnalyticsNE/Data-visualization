@@ -1,0 +1,388 @@
+---
+title: "Assignment 2"
+author: "Oliver Lövgren"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+\newpage
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width = 7, fig.height = 5)
+```
+
+# Introduction
+
+This report presents an exploratory data analysis of two different datasets. This to uncover trends that are seen in both global and public health perspective.
+
+In the first section, the focus lies on organ donation rates across seventeen OECD countries from 1991-2002. There is an investigation about the variability in donation rates, the influence of "presumed" vs "informed", the relationship between public health spending.
+
+The second section is shifting the focus to global economic trends that is analyzing GDP per capita from 2005-2022. By calculating year over year percentage changes, the global economic impact of major historical events is visualized. Specifically the 2008-2009 financial crisis and the COVID-19 pandemic. This is done by using geospatial mapping techniques
+
+
+```{r include=FALSE}
+library(tidyverse)
+library(readr)
+library(GGally)
+library(broom)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(sf)
+library(dotwhisker)
+library(knitr)
+```
+
+\newpage
+
+#  --------- Question 1 Organ donation analysis ---------
+
+## Dataset size and variables / variable types
+
+```{r}
+#Loading the dataset
+url = "https://cdn.rawgit.com/kjhealy/viz-organdata/master/organdonation.csv"
+organs = read_csv(url)
+```
+```{r, results='hide'}
+#Checking size and variables by using glimpse
+glimpse(organs)
+```
+```{r}
+#Counting variable types
+types_variable <- table(sapply(organs, class))
+knitr::kable(types_variable,
+             col.names = c("Variable type", "Count"),
+             caption = "Summary of variable types in the dataset",
+             align = "c")
+```
+
+This dataset contains 238 observations (rows) and 21 variables (columns) and this was seen by using the glimpse() function. There are 7 variables that are categorical, 14 variables that are numeric and 0 variables that are integers. (Table 1).
+
+## Organ donation trends, time series
+
+```{r}
+#visualizing the trend of organs donation rates across OECD countries
+ggplot(organs, aes(x = year, y = donors, color = country)) +
+  geom_line() +
+  geom_point(size = 1) +
+  labs(title = "Organ donation rates (OECD countries 1991-2002",
+       x = "Year",
+       y = "Donors per million population",
+       color = "Country") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+The plot above (Figure 1) shows a big variation between countries. Some countries, like Spain, shows a big upward trend over the decade and is also consistently staying at the top. The other countries show stability or in some cases, slight declines. Therefore there is a clear separation between high performing countries (donors > 20) and lower performing countries.
+
+## Distribution of organ donation by country
+
+```{r}
+#Comparing organ donation rates (aggregated)
+ggplot(organs, aes(x = reorder(country, donors, FUN = median), y = donors)) +
+  geom_boxplot(fill = "lightblue", alpha = 0.7) +
+  coord_flip() + #Flipping coordinates to prevent label overlap
+  labs(title = "Organ donation rates by country (Distribution",
+       x = "Country",
+       y = "Donors per million population") +
+  theme_minimal()
+```
+
+In the graph above (Figure 2) it is seen that Spain has the highest median donation rate. This is then followed closely by Austria and Belgium. In the lower half of the distribution countries like Germany, Netherlands and Switzerland are seen. The variability differs between countries. Italy shows a wide range, indicating that the donation rates changed or varied significantly during this period.
+
+## Consent practice and legal consistency
+
+```{r}
+#Investigate if there is an association between consent.practice and consistent
+#Contingency table
+table_cont <- table(organs$consent.practice, organs$consistent)
+knitr::kable(table_cont,
+             caption = "Consent practice vs consistency")
+
+#Mosaic plot/ stacked bar plot for visualization
+ggplot(organs, aes(x = consent.practice, fill = consistent)) +
+  geom_bar(position = "fill") +
+  labs(title = "Association between consent practice and legal consistency",
+       x = "Consent practice",
+       y = "Proportion",
+       fill = "Law consistent?") +
+  theme_minimal()
+
+#performing chi-square test 
+res_chisq <- chisq.test(table(organs$consent.practice, organs$consistent))
+#Printing the chi-square results in a table
+tidy(res_chisq) %>%
+  select(statistic, p.value, parameter, method) %>%
+  kable(digits = 3, caption = "Chi-square test of independence results")
+```
+
+The contingency table (Table 2) shows that for "informed" consent, 98 cases are inconsistent ("No") and that 112 are consistent ("yes"). For the "Presumed" consent, it is even (14 No, 14 Yes). This is also seen in figure 3.
+
+While there is a slight numerical difference, a chi-squared test (Table 3) confirms that there is no statistically significance between consent practice and legal consistency (P-value 0.896 > 0.05) . This shows that the consistency of the law does not depend on whether the country uses an informed or presumed consent model.
+
+## Confidence interval with mean donation rate
+
+```{r}
+#Calculating the mean donation rate and 95% CI for each country
+#Summary statistics
+summary_organs <- organs %>%
+  group_by(country) %>%
+  summarise(
+    donors_mean = mean(donors, na.rm = TRUE),
+    sd_donors = sd(donors, na.rm = TRUE),
+    n = n(),
+    se = sd_donors / sqrt(n)
+  ) %>%
+  mutate(
+    ci_lower = donors_mean - 1.96 * se,
+    ci_upper = donors_mean + 1.96 * se
+  )
+
+#Plotting with error bars
+ggplot(summary_organs, aes(x = reorder(country, donors_mean), 
+                           y = donors_mean)) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 0.2) +
+  coord_flip() +
+  labs(title = "Organ donation rate with 95% CI (Mean)",
+       x = "Country",
+       y = "Mean donors per million") +
+  theme_minimal()
+```
+
+Spain has the highest mean donation rate. Looking at its confidence interval (Figure 4), there is no overlap with most of the other countries. This indicates that there is a statistically significant difference. Australia and Germany have some of the lowest mean rates.
+
+## Public health spending using regression analysis
+
+```{r}
+#Creating a new dataset with log-transformed variables
+#Inspecting linear relationships
+log_organs <- organs %>%
+  mutate(
+    log_gdp = log(gdp),
+    log_pop = log(pop),
+    log_health = log(health),
+    #Here we have the dependent variable for the pairs plot context check
+    pubhealth = pubhealth
+  ) %>%
+  select(pubhealth, log_gdp, log_pop, log_health) %>%
+  drop_na() %>%
+  filter(if_all(everything(), is.finite))
+
+#Here we have the pairs plot
+ggpairs(log_organs, 
+        title = 
+          str_wrap("Pairs plot of public health and Log-transformed variables"),
+        progress = FALSE)
+```
+
+The pairs plot (Figure 5) indicate that there is a strong positive correlation between log_health and log_gdp with a correlation of 0.885. Pubhealth has a positive correlation (moderate) with log_health (0.311) but a weaker correlation with log_gdp (0.130).
+
+```{r}
+#Regression models  
+
+#Model 1 = pubhealth ~ log(gdp)
+m1 <- lm(pubhealth ~ log_gdp, data = log_organs)
+
+#Here we get the model 2 = pubhealth ~log(gdp) + log(pop)
+m2 <- lm(pubhealth ~ log_gdp + log_pop, data = log_organs)
+
+#Here we get the model 3 = pubhealth ~log(gdp) + log(pop) + log(health)
+m3 <- lm(pubhealth ~ log_gdp + log_pop + log_health, data = log_organs)
+
+#Now reporting the results in a table
+bind_rows(
+  tidy(m1) %>% mutate(model = "Model 1"),
+  tidy(m2) %>% mutate(model = "Model 2"),
+  tidy(m3) %>% mutate(model = "Model 3")
+) %>%
+  select(model, term, estimate, std.error, statistic, p.value) %>%
+  knitr::kable(digits = 3, caption = "Regression model results")
+
+#Now plotting residual and coefficient
+
+#Coefficient plot
+dwplot(list(M1 = m1, M2 = m2, M3 = m3)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey") +
+  labs(title = "Coefficient plot", x = "Estimate") +
+  theme_minimal()
+```
+
+In model 1 and 2, the relationship between GDP and public health spending is not statistically significant ( p > 0.05). In model 3 (Table 4 and Figure 6) there is seen that log_gdp has a significant negative coefficient (-3.549), while log_health has a significant positive coefficient (3.031). This indicates that there is a complex relationship where higher wealth generally leads to more health spending, but when health spending is controlled for, higher GDP is associated with a lower share of public health spending.
+
+```{r}
+#Now creating residuals plot (model 3)
+aug_m3 <- augment(m3, log_organs)
+
+ggplot(aug_m3, aes(x = .fitted, y = .resid)) +
+  geom_point() +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  geom_smooth(se = FALSE, color = "midnightblue") +
+  labs(title = "Residuals vs fitted values (model 3)",
+       x = "Fitted values",
+       y = "Residuals") +
+  theme_minimal()
+```
+
+When looking at the residual plot (Figure 7) for model 3, it shows a clear evidence of non-linearity. The residuals has a form of 'rainbow' shape rather than a random cloud. This indicates that the linear specification of model 3 is inefficient. In other words, the model systematically underpredicts the outcome in the middle range of the data. It also overpredicts at the lower and upper tails.
+
+## Logistic regression (consent practice)
+
+```{r}
+#Model consent.practice by using donors and consistent
+#First it is needed to convert the dependent variable to binary
+unique(organs$consent.practice)
+
+logit_organs <- organs %>%
+  mutate(binary_consent = ifelse(consent.practice == "Presumed", 1, 0))
+
+#Now it is time to run the logistic regression
+model_log <- glm(binary_consent ~ donors + consistent,
+                 data = logit_organs,
+                 family = "binomial")
+
+#Now it is time to report the results
+tidy(model_log, exponentiate = FALSE, conf.int = TRUE) %>%
+  knitr::kable(digits = 3, caption = "Logistic regression results")
+```
+
+The donors coefficient (Table 5) is positive (0.255) and it is also statistically significant (p < 0.001). This gives an indication that higher donation rates are significantly associated with a higher probability of a country having a "Presumed" consent practice.
+
+\newpage
+
+
+# ------Question 2 GDP analysis using gapminder dataset-----
+
+## GDP change calculation, visualizing median global percentage change
+
+```{r}
+#Now starting the data cleaning and calculation
+#loading GDP data
+if(file.exists("gdp_pcap.csv")) {
+  #The file uses ; so it is needed to use read_csv2 or specify delim
+  raw_gdp <- read_delim("gdp_pcap.csv", delim = ";", 
+                        locale = locale(decimal_mark = "," ),
+                        show_col_types = FALSE)
+  
+  #Cleaning up the column names and data types
+  clean_gdp <- raw_gdp %>%
+    select(
+      country_code = geo,
+      country = name,
+      year = time,
+      gdp = 'Income per person'
+    ) %>%
+    mutate(
+      year = as.numeric(year),
+      gdp = as.numeric(gdp),
+      country_code = toupper(country_code)
+    ) %>%
+    #Getting 2004 to calculate change for 2005
+    filter(year >= 2004 & year <= 2022)  
+  
+  #Calculating the percentage change
+  change_gdp <- clean_gdp %>%
+    group_by(country) %>%
+    arrange(year) %>%
+    mutate(pct_change = (gdp - lag(gdp)) / lag(gdp) * 100) %>%
+    filter(year >= 2005) %>%
+    ungroup()
+  
+   #instead of printing an insane amount of rows, i choose to visualize the
+  #global median percentage change
+   global_trend <- change_gdp %>%
+     group_by(year) %>%
+     summarise(change_median = median(pct_change, na.rm = TRUE))
+   
+   ggplot(global_trend, aes(x = year, y = change_median)) +
+     geom_line(color = "midnightblue", size = 1) +
+     geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+     labs(title = "Global median GDP % change 2005-2022",
+          subtitle = "Visualizing aggregated calculation for all countries",
+          y = "median % change", x = "Year") +
+     theme_minimal()
+   
+   #Showing the table structure
+   #head(change_gdp) %>% kable(caption = "First 6 rows of calc GDP changes")
+} else {
+  print("File 'gdp_pcap.csv' not found")
+}
+```
+
+The plot (Figure 8) gives an illustration of the aggregated global median percentage change in GDP, where the red line serves as a baseline. There is a steep drop below 0 around 2009 which reflects the global financial crisis. There is also an even sharper decline in 2020, which corresponds to the COVID-19 pandemic.
+
+## Impact of the global financial crisis 2009
+
+```{r}
+#Now doing the world map visualization for 2009
+
+if(exists("change_gdp")) {
+  #Getting the data of the world map
+  world <- ne_countries(scale = "medium", returnclass = "sf")
+  
+  #Filtering for 2009
+  data_2009 <- change_gdp %>% filter(year == 2009)
+  
+  #Now joining the data to the map geometry
+  #Joining by the ISO 3-letter code that is in map data
+  #But 'country code' in my data
+  map_2009 <- world %>%
+    left_join(data_2009, by = c("iso_a3" = "country_code"))
+  
+  #Now plotting the data
+  ggplot(data = map_2009) +
+    geom_sf(aes(fill = pct_change)) +
+    scale_fill_gradient2(low = "red", mid = "white", high = "blue", midpoint = 0,
+                         name = "% change", na.value = "grey90") +
+    labs(title = "% change in GDP per capita 2009",
+         subtitle = "Global financial crisis impact") +
+    theme_void() +
+    theme(legend.position = "bottom")
+  
+}
+```
+
+This map (Figure 9) shows the global impact of the 2008-2009 financial crisis. In many western nations (North America and some parts of Europe), have a shade in orange/red which indicates a negative growth. On the other hand, multiple Asian and African nations show stability of growth (purple/blue), which illustrates the uneven geographic impact of the crisis.
+
+## Economic trends 2015-2022 (Global)
+
+```{r}
+#Now creating small multiple maps for 2015-2022
+
+if(exists("change_gdp")) {
+  #Filtering the data for 2015-2022
+  mult_data <- change_gdp %>% filter(year >= 2015 & year <= 2022)
+  
+  #Now creating the base map object
+  base_map <- ne_countries(scale = "small", returnclass = "sf") %>%
+    select(iso_a3, geometry)
+  
+  #Now join
+  data_mult_map <- inner_join(base_map, mult_data, by = 
+                                c("iso_a3" = "country_code"))
+  
+  #Creating the plot
+  ggplot(data = data_mult_map) +
+    geom_sf(aes(fill = pct_change), size = 0.1) +
+    scale_fill_gradient2(low = "red", mid = "yellow", high = "green", 
+                         midpoint = 0,
+                         limits = c(-15, 15), oob = scales::squish,
+                         name = "% change") +
+    facet_wrap(~year, ncol = 2) +
+    labs(title = "% change global GDP 2015-2022") +
+    theme_void() +
+    theme(legend.position = "bottom", legend.key.width = unit(2, "cm"))
+}
+```
+
+
+The small multiple maps (Figure 10) shows a clear visualization of the global economic shocks. When looking at the map for 2020, it clearly stands out with a high global shift towards red. This reflects the nearly universal economic decline caused by COVID-19. When looking at the map for 2021 it shows a strong "bounce back" effect, showing many regions turning green as the economy recovered from the pandemic.
+
+\newpage
+
+# Conclusion
+
+In this report there has been explored trends in organ donation rates across OECD countries, and also global economic shifts by using GDP per capita. The analysis of the organ donation dataset significantly highlights that Spain leads in donation rates. The logistic regression results shows a significant association between "presumed" consent laws and also higher organ donation rates. This suggests that the framework of policy plays a crucial role in the outcomes of healthcare. In the regression analysis, public health spending showed a complex relationship. Wealthier nations do not necessarily allocate their budget in a higher percentage to public health when total health spending is controlled for.
+
+The visualization of global GDP captured major economic events successfully. The 2009 world map shows a clear side effect of the financial crisis, this was particularly shown in Western markets. The small multiple maps from 2015 to 2022 visualized the global economic shock of 2020 due to the pandemic. This was characterized by a wide negative growth but was followed by a recovery in 2021 globally. 
+
