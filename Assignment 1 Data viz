@@ -1,0 +1,367 @@
+---
+title: "Analysis of demographic and public health data"
+author: "Oliver Lövgren"
+date: "`r Sys.Date()`"
+output: 
+  pdf_document:
+    latex_engine: xelatex
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+```{r include=FALSE}
+library(tidyverse) #this is for data manipulation
+library(pxweb) # this is to get access to the SCB API
+library(gapminder) #For question 2
+
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+\newpage
+
+# Introduction
+
+This report will present an analysis of both demographic and public health data
+
+At first there is an investigation of the population of children from age 0-21 in Sweden from 2002-2023. The data is used from Statistiska centralbyrån. In the key findings it was seen that it was a persistent upward trend in the foreign-background child population. There was significant regional difference in scale between the highest populated county and the lowest populated county. A specific analysis was done of "foreign born" children from 2010-2023 and it revealed a national percentage peak around 2016-2017, then followed by a period of stabilization. The demographics distribution is seen to be consistent across genders.
+
+In question 2 there is an analysis of global life expectancy from 1952-2007 using the gapminder dataset. This dataset confirms a worldwide increase in mean life expectancy over all continents. The positive trend is the highest for Africa and Asia since they had a lower baseline. This analysis uses 95% confidence intervals, which shows the varying degrees of certainty based on the number of countries per continent.
+
+
+### -----------------------Question 1--------------------------
+ 
+Analysis of Swedish child population using SCB data
+The data for this analysis was taken directly from SCB API. This query retrieved data for children aged 0-21 from 2002-2023. It covers all counties disaggregated by sex and foreign/Swedish background.
+
+
+```{r}
+#Setting the API url for SCB
+api_scb <- "https://api.scb.se/OV0104/v1/doris/en/ssd/START/LE/LE0102/LE0102X/LE0102T16N"
+
+#Telling the API to only download the neccesary countys
+codes_county = c("01", "03", "04", "05", "06", "07", "08", "09", "10", "12", 
+                 "13", "14", "17", "18", "19", "20", "21", "22", "23", "24", 
+                 "25")
+
+#preparing the data to fetch,convert and clean it by creating a query
+#This to select all variables and years from 2002-2023
+pxweb_query_list <- list(
+  Region = codes_county,
+  Kon = c("*"),
+  Alder = c("0-21"),
+  UtlBakgrund = c("*"),
+  ContentsCode = c("0000029Z"),
+  Tid = as.character(2002:2023)
+)
+
+#Now it is time to fetch the data
+scb_data_raw <- pxweb_get(
+  url = api_scb,
+  query = pxweb_query_list
+)
+
+#Now converting the data to a data frame to clean it
+#Converting the population column so it is of a numeric type
+data_scb <- as.data.frame(scb_data_raw, column.name.type = "text", 
+                          variable.value.type = "text") %>%
+  rename(Population = 'XXX',
+         background = 'foreign/Swedish background'
+         ) %>%
+  mutate(Population = as.numeric(Population))
+
+#Glimpse the data
+#glimpse(data_scb)
+```
+
+### Regional population disparities:
+
+To get an understanding of the geographical distribution, the region with the highest and lowest total child population was identified
+
+```{r}
+#Calculation the totals of the highest and lowest number of children
+region_sex_totals <- data_scb %>%
+  filter(year == "2023") %>%
+  filter(sex == "boys and girls") %>%
+  group_by(region, sex) %>%
+  summarise(TotalChildren = sum(Population, na.rm = TRUE), groups = 'drop')
+
+#Getting the total of both sexes for each region and also sort them
+#We get a region and a total table
+all_regions_total <- region_sex_totals %>%
+  summarise(Total = sum(TotalChildren)) %>%
+  arrange(Total)
+cat("The region with the lowest number of children:\n")
+print(head(all_regions_total, 1))
+
+cat("\nThe region with the highest number of children:\n")
+print(tail(all_regions_total, 1))
+
+#storing the values we got for our next question
+region_low <- head(all_regions_total, 1)$region
+region_high <- tail(all_regions_total, 1)$region
+```
+
+This analysis identified Gotland county as the region with the lowest child population and Stockholm county as the region with the highest
+
+In the plot (Figure 1) below, there is an comparison of the change in the child population with a foreign background, or born in Sweden with two foreign born parents for these two regions
+
+```{r}
+foreign_bg_categories <- c(
+  "foreign born",
+  "born in sweden with two foreign born parents"
+)
+
+#Now we have to get a filter for high/low regions and "Foreign background"
+data_change <- data_scb %>%
+  filter(region %in% c(region_low, region_high) & background %in% 
+           foreign_bg_categories) %>%
+  group_by(region, year) %>%
+  summarise(ForeignBackgroundTotal = sum(Population), .groups = 'drop') %>%
+  #We need to make sure that 'year' is numeric for the plotting
+  mutate(year = as.numeric(year))
+
+#Now creating the plot by using ggplot
+ggplot(data_change, aes(x = year, y = ForeignBackgroundTotal, color = region)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  #creating separate plots so it is easier to see the difference
+  facet_wrap(~ region, scales = "free_y") +
+  labs(
+    title = "Foreign background population change from 2002 to 2023",
+    subtitle = "Comparison of high and low population regions",
+    x = "Year",
+    y = "Total Children with foreign background",
+    color = "Region"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+### Interpretation: 
+
+In figure 1 it is seen that both regions has a clear upward trend in their foreign-background child populations. The use of the free y-axis shows the big difference which illustrates that while the trend is national, the on-ground-impact and the demand on social services and infrastructure are on a completely different scale, when looking at high population centers.
+
+### Demographic 2022:
+
+Figure 2 shows the total child population 2022 broken down by background and sex
+
+```{r}
+#Filtering for 2022 
+distribution_2022 <- data_scb %>%
+ filter(year == "2022") %>%
+ group_by(sex, background) %>%
+ summarize(Total = sum(Population), .groups = 'drop')
+
+#Now creating the plot for visualization
+ggplot(distribution_2022, aes(x = background, y = Total, fill = sex)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+    title = "Boys and girls distribution background 2022",
+    x = "Background",
+    y = "Total population",
+    fill = "Sex"
+  ) +
+  theme_minimal() +
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 12))
+```  
+
+In the barcharts it is confirmed that the largest demographic group are children born in Sweden with two Swedish born parents. Although the distribution between boys and girls across all the background categories is suggesting that, migration and domestic demographic shifts are not giving new gender imbalances into the younger population. This is a key indicator of stability in population structure.
+
+### Foreign born children 2010-2023:
+
+To get a more specific analysis it is needed to isolate the foreign born category from other background, which is done below.
+
+```{r}
+#Creating a new variable which is yes if foreign born and no otherwise
+data_clean_scb <- data_scb %>%
+  mutate(background_binary = ifelse(background == "foreign born", "Yes", "No"))
+
+#now glimpse the new data that we have
+#glimpse(data_clean_scb)
+```
+
+### Regional percentages in 2010
+
+The regions with the highest percentage of foreign born children are shown in Table 1 (2010)
+
+```{r}
+#Calculating the percentage of children with background_binary
+#this is done in different regions in 2010
+perc_2010 <- data_clean_scb %>%
+  filter(year == "2010") %>%
+  group_by(region, background_binary) %>%
+  summarise(Total = sum(Population), .groups = 'drop') %>%
+  pivot_wider(names_from = background_binary, values_from = Total,
+              values_fill = 0) %>%
+  mutate(
+    Grand_total = Yes + No,
+    Yes_percentage = (Yes / Grand_total) * 100
+  ) %>%
+  select(region, Yes_percentage) %>%
+  arrange(desc(Yes_percentage))
+#Now we visualize the table of top 10
+knitr::kable(head(perc_2010, 10), caption = "% of children with 
+             foreign born background by region 2010")
+cat("\nRegion with the highest % in 2010:\n")
+print(head(perc_2010, 1))
+```
+
+The region with the highest percentage in 2010 was Skåne county with 9.52%. Skåne serves as a entry point and gateway to Sweden and makes it geographically logical. 
+
+### National trends from 2010-2023:
+
+Figure 3 and figure 4 shows the national trend for percentage of foreign born children. First it shows the total and then it is disaggregated by sex
+
+```{r}
+#Creating a graph that shows the total % change from 2010-2023
+total_change_perc <- data_clean_scb %>%
+  filter(year >= 2010) %>%
+  group_by(year, background_binary) %>%
+  summarise(Total = sum(Population, na.rm = TRUE), .groups = 'drop') %>%
+  pivot_wider(names_from = background_binary, values_from = Total,
+              values_fill = 0) %>%
+  mutate(
+    Grand_total = Yes + No,
+    Yes_percentage = (Yes / Grand_total) * 100,
+    year = as.numeric(year)
+  )
+
+#Creating the plot 
+ggplot(total_change_perc, aes(x = year, y = Yes_percentage)) +
+  geom_line(linewidth = 1, color = "blue") +
+  geom_point(color = "blue") +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) +
+  labs(
+    title = "% of children with foreign born background in Sweden 2010-2023",
+    x = "Year",
+    y = "Percentage"
+  ) +
+  theme_minimal()
+
+#Now calculating the total % by sex for each year 2010 to 2023
+sex_change_perc <- data_clean_scb %>%
+  filter(year >= 2010) %>%
+  group_by(year, sex, background_binary) %>%
+  summarise(total = sum(Population), .groups = 'drop') %>%
+  pivot_wider(names_from = background_binary, values_from = total) %>%
+  mutate(
+    Grand_total = Yes + No,
+    Yes_percentage = (Yes / Grand_total) * 100,
+    year = as.numeric(year)
+  )
+
+#Creating the plot
+ggplot(sex_change_perc, aes(x = year, y = Yes_percentage, color = sex)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) +
+  labs(
+    title = "% of children with foreign born background by sex 2010-2023",
+    x = "Year",
+    y = "Percentage",
+    color = "Sex"
+  ) +
+  theme_minimal()
+```
+
+### Interpretation:
+
+There was a notable increase in the percentage of foreign born children in Sweden in 2010. This peaked at around 2016-2017 and then it stabilized and even had a slight decrease. This reflects changes in immigration patterns and policies. In figure 4 it is seen that the trend is identical for both boys and girls
+
+### 2023 proportional view:
+
+Figure 5 gives a confirmation that the lack of sex-based difference in 2023. It shows that the proportion of foreign born children is identical for both sexes. There is no significant relationship between gender and background within this group.
+
+```{r}
+#visualizing the relationship using background_binary variable for year 2023
+data_relationship <- data_clean_scb %>%
+  filter(year == "2023") %>%
+  group_by(sex, background_binary) %>%
+  summarise(Total = sum(Population), .groups = 'drop')
+
+#creating a 100% stacked bar chart
+ggplot(data_relationship, aes(x = sex, y = Total, fill = background_binary)) +
+  geom_bar(stat = "identity", position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Relationship between sex and foreign born 2023",
+    x = "Sex",
+    y = "Percentage",
+    fill = "Foreign born"
+  ) +
+  theme_minimal()
+```  
+\newpage
+
+### Question 2: Global life expectancy from the dataset gapminder
+
+In this analysis, gapminder is used. The mean life expectancy, standard error of the mean and the 95% confidence interval for each continent and year is calculated.
+
+```{r}
+#------------------Question 2--------------------
+#Calculating mean,n, standard deviation and standard error
+summary_lifeExp <- gapminder %>%
+  group_by(continent, year) %>%
+  summarise(
+    lifeExp_mean = mean(lifeExp),
+    n = n(),
+    lifeExp_sd = sd(lifeExp),
+    lifeExp_sem = lifeExp_sd / sqrt(n()),
+  ) %>%
+  ungroup()
+#Now we need to calculate the 95% confidence interval
+summary_lifeExp <- summary_lifeExp %>%
+  mutate(
+    ci_lower = lifeExp_mean - 1.96 * lifeExp_sem,
+    ci_upper = lifeExp_mean + 1.96 * lifeExp_sem
+  )
+```
+
+Figure 6 plots the mean life expectancy over time. The ribbon that is used represents the 95% confidence interval, which provides a measure of statistical uncertainty around the mean.
+
+```{r}
+#Generating the plot 
+ggplot(summary_lifeExp, aes(x = year, y = lifeExp_mean, color = continent, 
+                            fill = continent)) +
+  #Adding a mean line
+  geom_line(linewidth = 1) +
+  
+  #Adding a 95% confidence interval ribbon that is based on the standard error
+  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper), alpha = 0.2,
+              linetype = "dotted") +
+  #Adding points for each years mean
+  geom_point() +
+  #Setting labels
+  labs(
+    title = "Mean life expectancy over time by continent",
+    x = "Year",
+    y = "Mean life expectancy in years",
+    color = "Continent",
+    fill = "Continent"
+  ) +
+  theme_minimal() +
+
+#Now adjustning text size 
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    axis.title = element_text(size = 12),
+    legend.title = element_text(size = 12)
+  )
+```  
+
+### Interpretation:
+
+In the plot it is seen that there is a powerful positive trend in global health 1952-2007. The mean life expectancy increased on every continent and had the most dramatic gains in Asia and Africa, since they had the lowest baseline.
+
+In the confidence intervals it is seen that they are notably wider for Americas and Asia. This gives an indication of a high degree of variance within these continents. It also reflects significant disparities in health outcomes between the different countries in the region of Americas and Asia. 
+
+While Oceania has the fewest countries, its confidence interval was the most narrow. This gives an indication of a similar high life expectancy between the nation of Australia and New Zealand.
+
+# Conclusion
+
+In this report it is shown that the demographic and public health data highlight significant shifts at both the national and global scales.
+
+When looking at the Swedish SCB analysis it shows a clear demographic transition. The foreign born child population peaked around 2016-2017 and the data indicated that the integration is now stable for the long term feature of Swedish society. The contrast in the population numbers between urban and rural areas highlights that the challenges of infrastructure and resource allocation remain highly localized.
+
+For the gapminder dataset analysis it illustrates an improved life expectancy for every continent. Although, the variance shows a critical reality check. The average human is living longer but Americas and Asia remind us that geography remains determinant of health outcomes
+
+Both analyses highlights the importance of doing a deeper analysis than just looking at top level averages. It is the disaggregated data that is broken down by region, variance and demographics that gives the true story.
